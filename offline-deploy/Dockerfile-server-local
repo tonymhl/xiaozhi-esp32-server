@@ -1,0 +1,44 @@
+# ==================================================================================
+# 本地开发镜像（Apple Silicon / arm64 原生）：只装依赖，源码在 docker-compose 里挂载
+# 目的：改本地源码后，`docker compose restart` 即生效，无需重建镜像
+# 构建：在仓库根目录执行
+#   docker build -f offline-deploy/Dockerfile-server-local -t xiaozhi-esp32-server:server_local .
+# 说明：
+#   - 系统依赖(ffmpeg/libopus)用预下载的 arm64 deb(offline-deploy/local/debs-local/)离线安装，
+#     规避容器拉取大包易中断的问题。
+#   - pip 用清华 PyPI 镜像(容器内实测 ~3MB/s)。
+#   - 仅当 main/xiaozhi-server/requirements.txt 变化时才需要重建本镜像。
+# ==================================================================================
+FROM python:3.10-slim
+
+ENV TZ=Asia/Shanghai \
+    LANG=C.UTF-8 \
+    PYTHONIOENCODING=utf-8
+
+WORKDIR /opt/xiaozhi-esp32-server
+
+# 系统依赖：音频(opus) + ffmpeg（离线 deb 安装）
+COPY offline-deploy/local/debs-local /debs
+RUN set -eux; \
+    dpkg -i /debs/*.deb 2>&1 | tail -2 || true; \
+    dpkg -i /debs/*.deb 2>&1 | tail -2 || true; \
+    dpkg --configure -a || true; \
+    rm -rf /debs; \
+    ldconfig; \
+    ffmpeg -version
+
+# pip 使用阿里云镜像源
+RUN pip config set global.index-url https://pypi.tuna.tsinghua.edu.cn/simple && \
+    pip config set global.trusted-host pypi.tuna.tsinghua.edu.cn && \
+    pip config set global.timeout 120 && \
+    pip config set install.retries 5
+
+COPY main/xiaozhi-server/requirements.txt .
+
+RUN pip install --no-cache-dir --upgrade pip setuptools wheel && \
+    pip install --no-cache-dir -r requirements.txt \
+        --default-timeout=120 --retries 5
+
+EXPOSE 8000 8003
+# 源码由 compose 挂载到 /opt/xiaozhi-esp32-server，这里给默认启动命令
+CMD ["python", "app.py"]

@@ -1,9 +1,27 @@
-# 小智ESP32服务器 - 离线部署编排（Server + 离线TTS + Web控制台 + MySQL + Redis）
+# ==============================================================================
+# 本地 Mac 开发编排（Apple Silicon / arm64）
+# - 主服务镜像 xiaozhi-esp32-server:server_local（仅依赖；源码在运行时挂载）
+# - 全量源码挂载 => 改本地 Python 源码后 `docker compose restart` 即生效
+# - TTS 使用同一镜像的 sherpa-onnx 离线服务
+# - 智控台/MySQL/Redis 见下方说明
+#
+# 运行（在“离线包目录”下执行；包内已有 tts/ mysql/ redis/ uploadfile/）：
+#   cp <repo>/offline-deploy/local/docker-compose.local.yml .
+#   docker compose -f docker-compose.local.yml up -d
+# 若用离线包自带 compose 二进制：
+#   ./bin/docker-compose -f docker-compose.local.yml up -d
+#
+# 环境变量（均可选）：
+#   XIAOZHI_SRC          : 仓库 server 源码目录（默认本机仓库路径，见下）
+#   XIAOZHI_SERVER_IMAGE : 主服务/TTS 镜像；默认 server_local(arm64自建)，
+#                          可设为 xiaozhi-esp32-server:server_custom 走 amd64 仿真
+#   XIAOZHI_WEB_IMAGE    : 智控台镜像；默认 xiaozhi-esp32-server:web_custom
+# ==============================================================================
 version: '3'
 services:
-  # ---------- 主服务（Python） ----------
+  # ---------- 主服务（Python，arm64 原生） ----------
   xiaozhi-esp32-server:
-    image: xiaozhi-esp32-server:server_custom
+    image: ${XIAOZHI_SERVER_IMAGE:-xiaozhi-esp32-server:server_local}
     container_name: xiaozhi-esp32-server
     depends_on:
       xiaozhi-esp32-server-db:
@@ -14,23 +32,20 @@ services:
     networks:
       - default
     ports:
-      # 宿主机 8000 已被 hvac api_server 占用，故映射到 8001
+      # 本地 Mac 无 hvac 占用，直接用 8000（与 ESP32 固件默认端口一致）
       - "8000:8000"
       - "8003:8003"
     extra_hosts:
-      # 内网大模型证书为 *.gds-services.com 通配符证书，用域名访问即可通过TLS校验
       - "models.gds-services.com:10.128.6.50"
-      # 容器访问宿主机（温度负载率后端 9000）
       - "host.docker.internal:host-gateway"
     security_opt:
       - seccomp:unconfined
     environment:
       - TZ=Asia/Shanghai
     volumes:
-      - ./data:/opt/xiaozhi-esp32-server/data
-      - ./plugins_func/functions:/opt/xiaozhi-esp32-server/plugins_func/functions
-      - ./plugins_func/register.py:/opt/xiaozhi-esp32-server/plugins_func/register.py
-      - ./models:/opt/xiaozhi-esp32-server/models
+      # ★ 全量源码挂载：本地改代码后 restart 容器即生效（含 plugins_func/functions 等）
+      - ${XIAOZHI_SRC:-/Users/honglima/Desktop/Workspace/xiaozhi-esp32-server/main/xiaozhi-server}:/opt/xiaozhi-esp32-server
+    working_dir: /opt/xiaozhi-esp32-server
     logging:
       driver: "json-file"
       options:
@@ -39,7 +54,7 @@ services:
 
   # ---------- 离线 TTS（sherpa-onnx，OpenAI 兼容接口） ----------
   xiaozhi-tts:
-    image: xiaozhi-esp32-server:server_custom
+    image: ${XIAOZHI_SERVER_IMAGE:-xiaozhi-esp32-server:server_local}
     container_name: xiaozhi-esp32-server-tts
     restart: always
     networks:
@@ -59,7 +74,9 @@ services:
 
   # ---------- 智控台（Vue 前端 + Java 后端） ----------
   xiaozhi-esp32-server-web:
-    image: xiaozhi-esp32-server:web_custom
+    # 说明：web 为 Java/Nginx，CPU 非瓶颈，可直接用现成 amd64 镜像仿真运行。
+    #       如需原生 arm64，见指南“本地 arm64 构建”章节。
+    image: ${XIAOZHI_WEB_IMAGE:-xiaozhi-esp32-server:web_custom}
     container_name: xiaozhi-esp32-server-web
     restart: always
     networks:
@@ -87,9 +104,9 @@ services:
         max-size: "10m"
         max-file: "3"
 
-  # ---------- MySQL ----------
+  # ---------- MySQL（本地建议拉原生 arm64：docker pull mysql:8.0.28） ----------
   xiaozhi-esp32-server-db:
-    image: mysql:8.0.28
+    image: mysql:8.0
     container_name: xiaozhi-esp32-server-db
     restart: always
     networks:
@@ -117,7 +134,7 @@ services:
         max-size: "10m"
         max-file: "3"
 
-  # ---------- Redis ----------
+  # ---------- Redis（本地建议拉原生 arm64：docker pull redis:6.2.6） ----------
   xiaozhi-esp32-server-redis:
     image: redis:6.2.6
     container_name: xiaozhi-esp32-server-redis

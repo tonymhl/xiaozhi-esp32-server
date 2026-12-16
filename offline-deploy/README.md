@@ -113,86 +113,138 @@ LLM:
 
 ---
 
-## 2. 方式 B：本地 Mac 运行（推荐用于云边端演示）
+## 2. 本地 Mac 运行（方式 B）
 
-### 2.1 为什么**不推荐** `docs/Deployment_all.md` 的"方式二 本地源码运行全模块"
-方式二需要在本机分别跑 **MySQL + Redis + manager-api(JDK21+Maven) + manager-web(Node) + Python(conda/3.10+ffmpeg+libopus)**，
-组件多、依赖重、环境易冲突；且本机默认只有 Python 3.7，跑不起来 FunASR 那套 3.10 依赖。
+### 2.0 架构矩阵（务必先看）
 
-**更稳定、更省事的做法：直接复用我们已经验证过的 Docker 镜像**（同一份 `server_custom` / `web_custom`），
-用 Docker Compose 在本地起同名服务。开箱即用，且与线上环境完全一致。
+镜像与 CPU 架构强相关，**本地与线上不通用**：
 
-### 2.2 步骤
-前提：本机已装 Docker Desktop（建议内存 ≥ 8G：Settings → Resources → Memory）。
+| 用途 | 机器 | 架构 | 使用的镜像 |
+|---|---|---|---|
+| 线上内网部署 | `10.100.193.201`（x86_64） | **amd64** | 离线包 `images/*.tar`：`server_custom` / `web_custom` / `mysql:8.0.28` / `redis:6.2.6` |
+| 本地 Mac 运行 | Apple Silicon | **arm64** | 主服务/TTS：自建 `server_local`（arm64 原生）；智控台：`web_custom`（amd64，CPU 非瓶颈，仿真即可）；MySQL/Redis：`docker pull` 原生 arm64 |
 
-1）把离线包放到本机某目录（本仓库就有一份已构建好的包）：
+> 结论：**本地 Mac 优先使用 arm64 原生镜像**。直接用离线包的 amd64 镜像虽能运行（Rosetta/qemu 仿真），但 FunASR/TTS 推理会明显变慢，不建议长期使用。
+
+### 2.1 模式一（推荐 · 开发）：源码热挂载 + arm64 原生
+
+**特点**：改动本地源码后，只需 `restart` 容器即可生效，**无需重建镜像**。
+
+**① 构建 arm64 依赖镜像（一次性）**
+```bash
+cd /Users/honglima/Desktop/Workspace/xiaozhi-esp32-server
+# 1) 预下载 arm64 系统依赖 deb 到 offline-deploy/local/debs-local/（约 126MB，宿主机下载很快）
+bash offline-deploy/local/fetch-local-deps.sh
+# 2) 只装依赖(系统库+Python包)，不含源码；源码在运行时挂载
+docker build -f offline-deploy/Dockerfile-server-local -t xiaozhi-esp32-server:server_local .
+# 3) 本机原生 arm64 的 MySQL/Redis（多架构 tag，自动取 arm64）
+docker pull mysql:8.0 redis:6.2.6
+```
+> 说明：`debs-local/` 已被 `.gitignore` 忽略；新克隆仓库首次构建前必须先跑 `fetch-local-deps.sh`，
+> 否则 Dockerfile 的 `COPY debs-local` 会失败（Debian 15/trixie 直接 apt 拉 ffmpeg 依赖体积大、跨境易中断）。
+> pip 依赖走清华源，实测较快。
+> 仅当 `main/xiaozhi-server/requirements.txt` 变化时才需要重新 build。
+> 若首次构建受网络影响较慢（`torch` 等大包），耐心等待即可；构建成功后改代码不再需要联网。
+
+**② 准备配置**（写入仓库 `data/`，该文件已被 `.gitignore`）
+```bash
+cd /Users/honglima/Desktop/Workspace/xiaozhi-esp32-server
+cp offline-deploy/local/.config.local.yaml main/xiaozhi-server/data/.config.yaml
+# 确认：websocket=ws://10.2.154.103:8000/xiaozhi/v1/ ；工具后端=http://10.3.193.201:9000
+```
+> 仓库自带 `main/xiaozhi-server/models/SenseVoiceSmall/model.pt`，无需另行下载。
+
+**③ 启动**（在“离线包目录”下执行，包内已有 `tts/`）
 ```bash
 cd /Users/honglima/Desktop/Workspace/xiaozhi-offline-deployment-YYYYMMDD-HHMMSS
-```
-
-2）用本仓库提供的**本地版**编排与配置覆盖（关键差异已改好）：
-```bash
-# 本地编排：主服务端口改为 8000:8000
-cp /Users/honglima/Desktop/Workspace/xiaozhi-esp32-server/offline-deploy/local/docker-compose.local.yml ./docker-compose.local.yml
-# 本地配置：websocket/视觉地址=本机LAN IP；工具后端=远端 hvac(10.3.193.201:9000)
-cp /Users/honglima/Desktop/Workspace/xiaozhi-esp32-server/offline-deploy/local/.config.local.yaml ./data/.config.yaml
-```
-
-> 用你本机 `ipconfig getifaddr en0` 得到的地址（本机当前为 `10.2.154.103`）替换 `.config.local.yaml` 中的 `10.2.154.103`。
-
-3）启动（用包内自带的 compose 二进制，或本机 `docker compose`）：
-```bash
-chmod +x ./bin/docker-compose
+cp /Users/honglima/Desktop/Workspace/xiaozhi-esp32-server/offline-deploy/local/docker-compose.local.yml .
+chmod +x bin/docker-compose
 ./bin/docker-compose -f docker-compose.local.yml up -d
-# 或： docker compose -f docker-compose.local.yml up -d
+# 若 arm64 镜像尚未构建好，可临时回退 amd64（仿真）：
+# XIAOZHI_SERVER_IMAGE=xiaozhi-esp32-server:server_custom ./bin/docker-compose -f docker-compose.local.yml up -d
 ```
 
-> 说明：本地 Mac(Apple Silicon) 上 amd64 镜像会经 Rosetta/qemu 仿真运行，功能正常、启动稍慢。
-> 若希望 MySQL/Redis 更快，可拉取原生架构：
-> `docker rmi mysql:8.0.28 redis:6.2.6 && docker pull mysql:8.0.28 redis:6.2.6`
-> （server/web 仍为 amd64，保持不变即可）。
-
-4）验证：
+**④ 改代码后生效**
 ```bash
-./bin/docker-compose -f docker-compose.local.yml ps
-curl -s -X POST http://127.0.0.1:8003/xiaozhi/ota/ -H "Device-Id: 00:11:22:33:44:55" -d '{}'
-# → websocket.url 应为 ws://10.2.154.103:8000/xiaozhi/v1/
+./bin/docker-compose -f docker-compose.local.yml restart xiaozhi-esp32-server
 ```
 
-### 2.3 本地运行时"边缘→端"链路
-- 本机后端 → 调远端 hvac：`plugins.get_temperature_load_rate.api_base_url = http://10.3.193.201:9000`
-  （**本机可经 VPN 直连 10.3.193.201:9000**，已实测）。
+**热更新范围（重要）**
+
+| 改动对象 | 需要重建镜像？ | 生效方式 |
+|---|---|---|
+| 工具函数 `main/xiaozhi-server/plugins_func/**`（含“温度负载率”） | 否 | `restart xiaozhi-esp32-server` |
+| 服务端核心 `main/xiaozhi-server/core/**`、`app.py`、`config.yaml` | 否 | `restart xiaozhi-esp32-server` |
+| `data/.config.yaml`（LLM/TTS/工具地址/人设提示词） | 否 | `restart xiaozhi-esp32-server` |
+| `main/xiaozhi-server/requirements.txt`（依赖变更） | **是** | 重新 `docker build … server_local` |
+| 智控台 `main/manager-web`、`main/manager-api`（前端/Java） | **是** | 重新构建 `dist`/`jar` 后重建 `web_custom`（Java 编译型，无源码热挂载） |
+
+> 原理：主服务容器内 `/opt/xiaozhi-esp32-server` **完全 bind-mount** 到仓库 `main/xiaozhi-server`；`app.py` 启动时加载该目录源码，故 `restart` 即载入新代码，**只有依赖（site-packages）来自镜像**。
+
+### 2.2 模式二（最省事 · 仅运行）：复用离线包 amd64 镜像
+
+只想跑起来、不改代码时，可不本地构建，直接用离线包 amd64 镜像（本机仿真运行）：
+```bash
+cd /Users/honglima/Desktop/Workspace/xiaozhi-offline-deployment-YYYYMMDD-HHMMSS
+XIAOZHI_SERVER_IMAGE=xiaozhi-esp32-server:server_custom \
+XIAOZHI_WEB_IMAGE=xiaozhi-esp32-server:web_custom \
+./bin/docker-compose -f docker-compose.local.yml up -d
+```
+> 该模式仍会挂载仓库源码（便于顺带调试），只是镜像用 amd64。纯演示足够；追求速度请用 2.1。
+
+### 2.3 为什么不推荐官方 `docs/Deployment_all.md` 的“方式二 本地源码运行全模块”
+
+方式二要求本机自行安装 MySQL+Redis+JDK21+Maven+Node+Python3.10+ffmpeg/libopus 等一整套，组件多、依赖重、易冲突；且本机默认 Python 仅 3.7，跑不动 FunASR 依赖。**用 Docker（2.1/2.2）+ 源码挂载**，可同时获得“环境隔离”与“源码即时生效”，更稳。
+
+### 2.4 本地“边缘→端”链路
+- 本机后端 → 远端 hvac：`plugins.get_temperature_load_rate.api_base_url = http://10.3.193.201:9000`（本机经 VPN 可直连，已实测）。
 - 本机后端 → 内网大模型：靠 `extra_hosts: models.gds-services.com:10.128.6.50` + 本机 VPN（已实测 200）。
-- 结果体现在前端：指令经 hvac 后端执行后，可在 `http://10.3.193.201:8091/` 看到。
-- **ESP32 必须与本机在同一局域网**，OTA/WS 填本机 LAN IP（见下节）。
+- 指令执行结果体现在前端 `http://10.3.193.201:8091/`。
+- **ESP32 必须与本机同一局域网**，OTA/WS 填本机 LAN IP（见 §4）。
 
 ---
 
-## 3. 重新构建离线镜像（可选，便于溯源）
+## 3. 构建镜像（线上 amd64 离线包 / 本地 arm64）
 
-镜像已在包内 `images/*.tar`。如需从源码重建：
+### 3.1 线上 amd64 离线包（x86_64 目标机）
+
+镜像已在包内 `images/*.tar`。如需从源码重建（例如改了 `requirements.txt`）：
 
 ```bash
 cd /Users/honglima/Desktop/Workspace/xiaozhi-esp32-server
 
-# 1) 宿主机预下载 wheel（x86_64/cp310）与 deb（规避容器弱网）
-#    wheel 目录 wheels/，deb 目录 debs-server/ 与 debs-web/
-#    （本仓库工作区已生成；重跑 requirements 变更后需重新下载）
-# 2) 构建
+# 1) 宿主机预下载 wheel(x86_64/cp310) 与 deb，规避容器弱网
+#    wheel -> wheels/ ，deb -> debs-server/ 与 debs-web/
+#    （本仓库工作区已生成；requirements 变更后需重新下载）
+# 2) 构建（均显式 --platform linux/amd64）
 docker buildx build --platform linux/amd64 -t xiaozhi-esp32-server:server_custom \
     -f Dockerfile-server-offline --load .
 docker buildx build --platform linux/amd64 -t xiaozhi-esp32-server:web_custom \
     -f Dockerfile-web-offline --load .
-# 3) 导出（注意 MySQL/Redis 必须拉 amd64）
+# 3) 导出（MySQL/Redis 必须拉 amd64；本包已固定 8.0.28/6.2.6）
 docker pull --platform linux/amd64 mysql:8.0.28 redis:6.2.6
 docker save xiaozhi-esp32-server:server_custom -o images/server.tar
 docker save xiaozhi-esp32-server:web_custom    -o images/web.tar
 docker save mysql:8.0.28 -o images/mysql.tar
-docker save redis:6.2.6 -o images/redis.tar
+docker save redis:6.2.6  -o images/redis.tar
 ```
 
-> Web 镜像依赖已构建产物 `main/manager-api/target/xiaozhi-esp32-api.jar`（JDK21 + Maven）与
-> `main/manager-web/dist`（Node 构建）。构建 jar 时务必用 **JDK 21**（Lombok 与 JDK24 不兼容）。
+> Web 镜像依赖已构建产物 `main/manager-api/target/xiaozhi-esp32-api.jar`（**JDK21**+Maven）与
+> `main/manager-web/dist`（Node 构建）。构建 jar 务必用 **JDK 21**（Lombok 与 JDK24 不兼容）。
+
+### 3.2 本地 arm64 开发镜像（Apple Silicon）
+
+源码随容器挂载，镜像只需依赖，因此**只构建一次**即可：
+```bash
+cd /Users/honglima/Desktop/Workspace/xiaozhi-esp32-server
+bash offline-deploy/local/fetch-local-deps.sh     # 首次必须：预下载 arm64 系统依赖 deb
+docker build -f offline-deploy/Dockerfile-server-local -t xiaozhi-esp32-server:server_local .
+```
+- 本机 `docker build` 默认产出 **arm64 原生**镜像（Apple Silicon 上报 `linux/arm64/v8.5`）。
+- `ffmpeg/libopus` 用预下载 deb 离线安装；`pip` 走清华 PyPI 源。
+- 仅在 `requirements.txt` 变化时重建；改业务源码无需重建（见 §2.1）。
+- 如确实需要本机原生 arm64 的**智控台**镜像，可参照 `Dockerfile-web-offline` 思路改用 arm64 的
+  `openjdk-21-jre-headless`/`nginx` deb 构建（性能非瓶颈，一般无需）。
 
 ---
 
@@ -235,8 +287,22 @@ curl -s -X POST http://<后端IP>:8003/xiaozhi/ota/ \
 | 项 | 值 |
 |----|----|
 | 内网部署目录 | `/data/xiaozhi` |
-| 本地运行 compose | `docker-compose.local.yml` |
+| 本地运行 compose | `docker-compose.local.yml`（在离线包目录执行） |
 | 大模型 | `https://models.gds-services.com/v1`，模型 `deepseek-v4.1-flash` |
 | 工具后端(内网部署) | `http://host.docker.internal:9000` |
 | 工具后端(本地Mac) | `http://10.3.193.201:9000` |
+| 本地主服务(arm64) 镜像 | `xiaozhi-esp32-server:server_local`（`Dockerfile-server-local` 构建） |
+| 本地主服务(amd64 仿真) 镜像 | `xiaozhi-esp32-server:server_custom` |
+| 本地源码挂载点 | 容器 `/opt/xiaozhi-esp32-server` ← 仓库 `main/xiaozhi-server` |
+| 源码改动生效 | `./bin/docker-compose -f docker-compose.local.yml restart xiaozhi-esp32-server` |
 | 常用命令 | `./bin/docker-compose -f <compose> {ps,logs -f <svc>,restart,down}` |
+
+### 常见操作对照
+
+| 目的 | 命令 |
+|---|---|
+| 改工具函数后生效 | `restart xiaozhi-esp32-server` |
+| 改 `requirements.txt` 后生效 | 重建 `server_local` 后 `up -d` |
+| 重载 `.config.yaml` | `restart xiaozhi-esp32-server` |
+| 查看主服务日志 | `./bin/docker-compose -f docker-compose.local.yml logs -f xiaozhi-esp32-server` |
+| 彻底重来 | `./bin/docker-compose -f docker-compose.local.yml down`（数据保留在 `./mysql ./redis`） |

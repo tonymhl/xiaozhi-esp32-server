@@ -205,3 +205,6 @@ wheels/
 # 本地离线构建/打包产物
 logs/
 xiaozhi-offline-deployment-*/
+
+# 本地 arm64 开发镜像预下载的 deb
+offline-deploy/local/debs-local/
