@@ -89,7 +89,7 @@ services:
 
   # ---------- MySQL ----------
   xiaozhi-esp32-server-db:
-    image: mysql:latest
+    image: mysql:8.0.28
     container_name: xiaozhi-esp32-server-db
     restart: always
     networks:
@@ -119,7 +119,7 @@ services:
 
   # ---------- Redis ----------
   xiaozhi-esp32-server-redis:
-    image: redis:latest
+    image: redis:6.2.6
     container_name: xiaozhi-esp32-server-redis
     restart: always
     networks:

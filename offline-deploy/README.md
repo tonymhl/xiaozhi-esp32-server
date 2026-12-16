@@ -104,7 +104,8 @@ LLM:
 ### 1.6 常见问题
 | 现象 | 处理 |
 |------|------|
-| `platform does not match` (arm64/amd64) | 镜像架构不符。本包已含 amd64 镜像；若自建，MySQL/Redis 需 `docker pull --platform linux/amd64`。目标机已有 `mysql:8.0.28`/`redis:6.2.6` 时可直接 `docker tag … :latest` 复用。 |
+| `platform does not match` (arm64/amd64) | 镜像架构不符。**本包已全部为 amd64**（含 `mysql:8.0.28`/`redis:6.2.6`），x86 目标机可直接加载；若自建须 `docker pull --platform linux/amd64 …`。 |
+| 目标机已有 `mysql:8.0.28`/`redis:6.2.6` | 与本包镜像同版本，可直接复用；若版本不同再按需 `docker load`。 |
 | `dependency … redis is unhealthy` | Redis 镜像架构错误（同上）。 |
 | OTA 返回 `ws://172.x`（容器内网IP） | 说明 `data/.config.yaml` 的 `server.websocket` 未设置，改为 `ws://10.100.193.201:8001/xiaozhi/v1/`。 |
 | 主服务日志 `ASR模块初始化未完成（可用内存不足）` | FunASR 需 ≥3GB 可用内存，给容器/宿主机放内存。 |
@@ -146,6 +147,11 @@ chmod +x ./bin/docker-compose
 # 或： docker compose -f docker-compose.local.yml up -d
 ```
 
+> 说明：本地 Mac(Apple Silicon) 上 amd64 镜像会经 Rosetta/qemu 仿真运行，功能正常、启动稍慢。
+> 若希望 MySQL/Redis 更快，可拉取原生架构：
+> `docker rmi mysql:8.0.28 redis:6.2.6 && docker pull mysql:8.0.28 redis:6.2.6`
+> （server/web 仍为 amd64，保持不变即可）。
+
 4）验证：
 ```bash
 ./bin/docker-compose -f docker-compose.local.yml ps
@@ -178,11 +184,11 @@ docker buildx build --platform linux/amd64 -t xiaozhi-esp32-server:server_custom
 docker buildx build --platform linux/amd64 -t xiaozhi-esp32-server:web_custom \
     -f Dockerfile-web-offline --load .
 # 3) 导出（注意 MySQL/Redis 必须拉 amd64）
-docker pull --platform linux/amd64 mysql:latest redis:latest
+docker pull --platform linux/amd64 mysql:8.0.28 redis:6.2.6
 docker save xiaozhi-esp32-server:server_custom -o images/server.tar
 docker save xiaozhi-esp32-server:web_custom    -o images/web.tar
-docker save mysql:latest -o images/mysql.tar
-docker save redis:latest -o images/redis.tar
+docker save mysql:8.0.28 -o images/mysql.tar
+docker save redis:6.2.6 -o images/redis.tar
 ```
 
 > Web 镜像依赖已构建产物 `main/manager-api/target/xiaozhi-esp32-api.jar`（JDK21 + Maven）与
