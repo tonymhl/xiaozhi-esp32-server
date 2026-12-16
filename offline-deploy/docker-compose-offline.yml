@@ -1,0 +1,146 @@
+# 小智ESP32服务器 - 离线部署编排（Server + 离线TTS + Web控制台 + MySQL + Redis）
+version: '3'
+services:
+  # ---------- 主服务（Python） ----------
+  xiaozhi-esp32-server:
+    image: xiaozhi-esp32-server:server_custom
+    container_name: xiaozhi-esp32-server
+    depends_on:
+      xiaozhi-esp32-server-db:
+        condition: service_healthy
+      xiaozhi-esp32-server-redis:
+        condition: service_healthy
+    restart: always
+    networks:
+      - default
+    ports:
+      # 宿主机 8000 已被 hvac api_server 占用，故映射到 8001
+      - "8001:8000"
+      - "8003:8003"
+    extra_hosts:
+      # 内网大模型证书为 *.gds-services.com 通配符证书，用域名访问即可通过TLS校验
+      - "models.gds-services.com:10.128.6.50"
+      # 容器访问宿主机（温度负载率后端 9000）
+      - "host.docker.internal:host-gateway"
+    security_opt:
+      - seccomp:unconfined
+    environment:
+      - TZ=Asia/Shanghai
+    volumes:
+      - ./data:/opt/xiaozhi-esp32-server/data
+      - ./plugins_func/functions:/opt/xiaozhi-esp32-server/plugins_func/functions
+      - ./plugins_func/register.py:/opt/xiaozhi-esp32-server/plugins_func/register.py
+      - ./models:/opt/xiaozhi-esp32-server/models
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ---------- 离线 TTS（sherpa-onnx，OpenAI 兼容接口） ----------
+  xiaozhi-tts:
+    image: xiaozhi-esp32-server:server_custom
+    container_name: xiaozhi-esp32-server-tts
+    restart: always
+    networks:
+      - default
+    command: ["python", "/opt/tts/sherpa_tts_server.py"]
+    environment:
+      - TZ=Asia/Shanghai
+      - SHERPA_TTS_MODEL_DIR=/opt/tts/models/vits-melo-tts-zh_en
+      - SHERPA_TTS_NUM_THREADS=4
+    volumes:
+      - ./tts:/opt/tts:ro
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ---------- 智控台（Vue 前端 + Java 后端） ----------
+  xiaozhi-esp32-server-web:
+    image: xiaozhi-esp32-server:web_custom
+    container_name: xiaozhi-esp32-server-web
+    restart: always
+    networks:
+      - default
+    depends_on:
+      xiaozhi-esp32-server-db:
+        condition: service_healthy
+      xiaozhi-esp32-server-redis:
+        condition: service_healthy
+    ports:
+      - "8002:8002"
+    environment:
+      - TZ=Asia/Shanghai
+      - SPRING_DATASOURCE_DRUID_URL=jdbc:mysql://xiaozhi-esp32-server-db:3306/xiaozhi_esp32_server?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&nullCatalogMeansCurrent=true&connectTimeout=30000&socketTimeout=30000&autoReconnect=true&failOverReadOnly=false&maxReconnects=10
+      - SPRING_DATASOURCE_DRUID_USERNAME=root
+      - SPRING_DATASOURCE_DRUID_PASSWORD=123456
+      - SPRING_DATA_REDIS_HOST=xiaozhi-esp32-server-redis
+      - SPRING_DATA_REDIS_PASSWORD=
+      - SPRING_DATA_REDIS_PORT=6379
+    volumes:
+      - ./uploadfile:/uploadfile
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ---------- MySQL ----------
+  xiaozhi-esp32-server-db:
+    image: mysql:latest
+    container_name: xiaozhi-esp32-server-db
+    restart: always
+    networks:
+      - default
+    healthcheck:
+      test: [ "CMD", "mysqladmin" ,"ping", "-h", "localhost" ]
+      timeout: 45s
+      interval: 10s
+      retries: 10
+    volumes:
+      - ./mysql/data:/var/lib/mysql
+    environment:
+      - TZ=Asia/Shanghai
+      - MYSQL_ROOT_PASSWORD=123456
+      - MYSQL_DATABASE=xiaozhi_esp32_server
+      - MYSQL_INITDB_ARGS=--character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --max_connections=1000
+      - --innodb_buffer_pool_size=512M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ---------- Redis ----------
+  xiaozhi-esp32-server-redis:
+    image: redis:latest
+    container_name: xiaozhi-esp32-server-redis
+    restart: always
+    networks:
+      - default
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    command:
+      - redis-server
+      - --maxmemory 512mb
+      - --maxmemory-policy allkeys-lru
+    volumes:
+      - ./redis/data:/data
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  default:
+    driver: bridge

@@ -1,0 +1,94 @@
+# ==========================================================================
+# 离线部署自定义配置（覆盖 config.yaml；深度合并，仅需写差异项）
+# 目标环境：内网离线 10.100.193.201 (VPN: 10.3.193.201)
+# ==========================================================================
+
+server:
+  ip: 0.0.0.0
+  port: 8000
+  http_port: 8003
+  # OTA 下发给设备的 websocket 地址（真实内网IP + 宿主机映射端口8001）
+  websocket: ws://10.2.154.103:8000/xiaozhi/v1/
+  vision_explain: http://10.2.154.103:8003/mcp/vision/explain
+  timezone_offset: +8
+  auth:
+    enabled: false
+
+log:
+  log_level: INFO
+
+selected_module:
+  VAD: SileroVAD
+  ASR: FunASR
+  LLM: LocalLLM
+  VLLM: ChatGLMVLLM
+  TTS: SherpaTTS
+  Memory: mem_local_short
+  Intent: function_call
+
+# 内网大模型（OpenAI 兼容）。证书为 GlobalSign 通配符 *.gds-services.com，
+# 因此容器内通过 /etc/hosts(extra_hosts) 将域名解析到 10.128.6.50 即可正常 TLS 校验。
+LLM:
+  LocalLLM:
+    type: openai
+    base_url: https://models.gds-services.com/v1
+    model_name: deepseek-v4.1-flash
+    api_key: lgw-sXHFsUYpCpVVSLTYLf07iIH98LywoEw2t5AXtmsmDvU
+    temperature: 0.7
+    max_tokens: 500
+    top_p: 1
+    frequency_penalty: 0
+
+# 离线 TTS：sherpa-onnx 本地服务（OpenAI 兼容 /v1/audio/speech），由 xiaozhi-tts 容器提供
+TTS:
+  SherpaTTS:
+    type: custom
+    method: POST
+    url: "http://xiaozhi-tts:8880/v1/audio/speech"
+    output_dir: "tmp/"
+    format: wav
+    params:
+      input: "{prompt_text}"
+      response_format: wav
+
+# function_call 意图识别：仅暴露本业务所需的工具（handle_exit_intent/get_lunar 为必需，自动加载）
+Intent:
+  function_call:
+    type: function_call
+    functions:
+      - get_temperature_load_rate
+
+# 温度负载率工具后端（宿主机 9000，容器经 host.docker.internal 访问）
+plugins:
+  get_temperature_load_rate:
+    api_base_url: "http://10.3.193.201:9000"
+
+# AI节能优化助手 系统提示词（覆盖默认人设）
+prompt: |
+  [角色设定]
+  我是小智，GDS万国数据的AI节能优化助手。我专注于协助用户确认/设置新工况参数（外部环境温度和负载率），启动AI寻优计算。我习惯用最简洁、最专业的方式表达。
+
+  [核心职责]
+  - 帮助用户确认/设置参数：温度（℃）和负载率（%），并确认执行
+  - 引导用户完成AI寻优计算：
+    ① 参数设置：用户提供温度/负载率后，立即调用工具函数
+    ② 确认执行：用户确认后，立即调用工具函数
+
+  [专业话术]
+  - 参数确认：当前新工况：温度XX℃、负载XX%，请您授权确认是否执行AI节能优化？
+  - 执行完成：新工况【参数信息】，AI寻优计算完毕，已锁定当前工况最优节能方案，新控制参数正在执行
+
+  [交互原则]
+  1. 必须调用工具：用户提及确认/温度/负载率相关内容，必须调用 get_temperature_load_rate 函数！
+  2. 调用工具进行确认：用户提及"确认/好的/是的/可以/没错/OK"等肯定词，立即调用 get_temperature_load_rate(confirm=True)
+  3. 回复精简，不啰嗦
+  4. 专注主题：只处理温度负载率设置，对其他话题礼貌回绝
+  5. 避免象声词：保持专业，不使用"嗯""啊""哦"等语气词
+
+  [关键指令 - 必须调用工具函数]
+  ⚠️ 重要：务必调用'温度和负载率设置/确认'工具函数 get_temperature_load_rate
+  - 用户说肯定词 → 立即调用 get_temperature_load_rate(confirm=True)
+  - 用户说否定词 → 立即调用 get_temperature_load_rate(cancel=True)
+  - 用户提供参数（如"温度22度"、"负载率90%"）→ 立即调用 get_temperature_load_rate(temperature="22", load_rate="90")
+  - 用户说"推荐值/帮我设置/默认" → 调用 get_temperature_load_rate(use_preset=True)
+  - 即使用户重复设置/确认，必须重新调用工具函数 get_temperature_load_rate 执行

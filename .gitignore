@@ -198,3 +198,10 @@ main/digital-human/wakeword_runtime/models
 main/digital-human/wakeword_runtime/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01
 sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01.tar.bz2
 /docs/patent
+debs-server
+debs-web
+wheels/
+
+# 本地离线构建/打包产物
+logs/
+xiaozhi-offline-deployment-*/

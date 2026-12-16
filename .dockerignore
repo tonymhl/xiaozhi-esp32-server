@@ -43,8 +43,9 @@ main/manager-web/node_modules/
 main/manager-mobile/node_modules/
 
 # 构建产物
-main/manager-api/target/
-main/manager-web/dist/
+# 注意：离线 Web 镜像(Dockerfile-web-offline)需要已构建的 dist/target，故这两项不排除
+# main/manager-api/target/
+# main/manager-web/dist/
 main/manager-mobile/dist/
 main/manager-mobile/unpackage/
 
@@ -59,3 +60,13 @@ main/manager-mobile/unpackage/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# ================= 离线部署相关额外排除 =================
+# 运行时大模型文件（离线包通过卷挂载提供，不打进镜像）
+main/xiaozhi-server/models
+# 注意：离线构建依赖预下载产物 wheels/、debs-server/、debs-web/，
+# 它们必须位于构建上下文中供 Dockerfile-*-offline 的 COPY 使用，故此处不排除。
+# （这些目录在克隆仓库中不存在，普通构建不受影响）
+# 本地离线打包与构建日志
+logs/
+xiaozhi-offline-deployment-*
