@@ -231,6 +231,25 @@ docker save redis:6.2.6  -o images/redis.tar
 
 > Web 镜像依赖已构建产物 `main/manager-api/target/xiaozhi-esp32-api.jar`（**JDK21**+Maven）与
 > `main/manager-web/dist`（Node 构建）。构建 jar 务必用 **JDK 21**（Lombok 与 JDK24 不兼容）。
+>
+> ⚠️ **`debs-web/` 必须包含 `libharfbuzz0b` / `libgraphite2-3` / `libglib2.0-0t64`**：
+> 智控台登录页「验证码」用 AWT 渲染（`com.wf.captcha.SpecCaptcha`），依赖 `libharfbuzz.so.0`。
+> 若缺库，`/xiaozhi/user/captcha` 会返回 HTTP 200 但 **Content-Length 为 0**（前端表现为“验证码图裂”），
+> 容器日志出现 `java.lang.UnsatisfiedLinkError: libharfbuzz.so.0: cannot open shared object file`。
+> 现 `Dockerfile-web-offline` 已在构建期用 `ldd libfontmanager.so` 断言，缺库会 **直接构建失败**，
+> 以防再次漏库。重新生成 `debs-web/`：
+> ```bash
+> # 1) 生成下载清单（在仓库根目录执行）
+> docker run --rm --platform linux/amd64 python:3.10-slim bash -c \
+>   "sed -i 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list /etc/apt/sources.list.d/*.sources 2>/dev/null; \
+>    apt-get update -qq && apt-get install -y --print-uris --no-install-recommends \
+>      openjdk-21-jre-headless nginx fontconfig libharfbuzz0b" 2>/dev/null \
+>   | grep -oE "http[^']+\\.deb" > /tmp/web-debs.txt
+> # 2) 下载到 debs-web/（xargs 并发 + 断点重试；共 37 个 deb）
+> mkdir -p debs-web
+> (cd debs-web && xargs -P 5 -n 1 curl -sSL --retry 8 --retry-delay 2 --retry-all-errors -O < /tmp/web-debs.txt)
+> ls debs-web | wc -l   # 应为 37
+> ```
 
 ### 3.2 本地 arm64 开发镜像（Apple Silicon）
 

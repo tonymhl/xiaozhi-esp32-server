@@ -1,6 +1,11 @@
 # ==================================================================================
 # 小智ESP32管理台 - 离线构建（预下载deb + 已编译前端/后端产物）
 # 最终镜像：nginx(8002) + SpringBoot jar(内部8003)
+#
+# 注意：验证码(SpecCaptcha)依赖 AWT 字体渲染，需要 libharfbuzz.so.0 等库。
+#       若 debs-web/ 缺少 libharfbuzz0b / libgraphite2-3 / libglib2.0-0t64，
+#       会导致 java.lang.UnsatisfiedLinkError: libharfbuzz.so.0，
+#       验证码接口返回 200 但内容为空（图裂）。下方已加入构建期断言防止再次漏库。
 # ==================================================================================
 FROM python:3.10-slim
 ENV TZ=Asia/Shanghai
@@ -11,9 +16,19 @@ RUN set -eux; \
     dpkg -i /debs/*.deb 2>/dev/null || true; \
     dpkg --configure -a || true; \
     rm -rf /debs; \
+    ldconfig; \
     mkdir -p /run/nginx /var/log/nginx; \
     java -version; \
-    nginx -v || true
+    nginx -v || true; \
+    FONTMGR=/usr/lib/jvm/java-21-openjdk-amd64/lib/libfontmanager.so; \
+    if [ -f "$FONTMGR" ]; then \
+        MISSING="$(ldd "$FONTMGR" | grep "not found" | grep -v "libjvm.so" || true)"; \
+        if [ -n "$MISSING" ]; then \
+            echo "ERROR: libfontmanager.so has missing shared libs (need libharfbuzz0b/libgraphite2-3/libglib2.0-0t64):" >&2; \
+            echo "$MISSING" >&2; \
+            exit 1; \
+        fi; \
+    fi
 
 COPY main/manager-web/dist /usr/share/nginx/html
 COPY main/manager-web/dist/generator/static/fonts/*.ttf /usr/share/fonts/
