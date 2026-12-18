@@ -689,11 +689,11 @@ def get_temperature_load_rate(
                     role = profile["role"]
                     who = f"{name}（{role}）" if role else name
                     logger.bind(tag=TAG).info(
-                        f"【鉴定权限】身份核验通过：{who}，已鉴定具备【{permission}】"
+                        f"【鉴定权限】声纹识别通过：{who}，已鉴定具备【{permission}】"
                     )
 
                     # 权限鉴定播报（置于最前，确保被用户听到）
-                    auth_line = f"身份校验通过，您是{name}，已鉴定您具备{permission}。"
+                    auth_line = f"经声纹识别，您是{name}，身份校验通过，已鉴定您具备{permission}。"
                     # 授权留痕播报（置于最后，呼应“授权后才能下发”）
                     trace_line = "本次指令下发已获得您的授权，操作人、时间与工况参数已全程留痕、可追溯。"
 
@@ -974,7 +974,7 @@ def get_temperature_load_rate(
                 # 【鉴定权限】在发起第二次授权请求时，先亮明身份与权限，强化“鉴权—授权—下发”链路
                 profile = get_operator_profile(conn)
                 state["operator"] = profile
-                auth_hint = f"身份校验通过，您是{profile['name']}，已鉴定您具备{profile['permission']}。"
+                auth_hint = f"经声纹识别，您是{profile['name']}，身份校验通过，已鉴定您具备{profile['permission']}。"
 
                 # 固定格式回复
                 fixed_response = (
@@ -982,7 +982,7 @@ def get_temperature_load_rate(
                 )
 
                 logger.bind(tag=TAG).info(
-                    f"【第二次确权】身份核验：{profile['name']}，权限：{profile['permission']}"
+                    f"【第二次确权】声纹识别通过：{profile['name']}，权限：{profile['permission']}"
                 )
                 logger.bind(tag=TAG).info(f"【第一次确认】返回固定格式确认消息: {fixed_response}")
 
