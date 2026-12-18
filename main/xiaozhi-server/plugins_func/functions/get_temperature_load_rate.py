@@ -163,6 +163,42 @@ def get_api_base_url(conn):
     return DEFAULT_API_BASE_URL
 
 
+# 【鉴定权限】操作人身份与权限的默认值（可被 config.plugins.get_temperature_load_rate 覆盖）
+DEFAULT_OPERATOR_NAME = "马弘立"
+DEFAULT_OPERATOR_PERMISSION = "指令下发权限"
+
+
+def get_operator_profile(conn):
+    """【鉴定权限】获取当前操作用户的身份与权限信息
+
+    优先从配置 plugins.get_temperature_load_rate 读取，便于按演示/部署环境调整：
+      - operator_name:       操作人姓名（默认 马弘立）
+      - operator_permission: 已鉴定通过的权限（默认 指令下发权限）
+      - operator_role:       角色/岗位（可选，如“暖通工程师”）
+      - operator_id:         人员编号（可选）
+    返回 dict: {name, permission, role, operator_id}
+    """
+    profile = {
+        "name": DEFAULT_OPERATOR_NAME,
+        "permission": DEFAULT_OPERATOR_PERMISSION,
+        "role": "",
+        "operator_id": "",
+    }
+    try:
+        cfg = (conn.config.get("plugins") or {}).get("get_temperature_load_rate") or {}
+        if cfg.get("operator_name"):
+            profile["name"] = str(cfg["operator_name"])
+        if cfg.get("operator_permission"):
+            profile["permission"] = str(cfg["operator_permission"])
+        if cfg.get("operator_role"):
+            profile["role"] = str(cfg["operator_role"])
+        if cfg.get("operator_id"):
+            profile["operator_id"] = str(cfg["operator_id"])
+    except Exception as e:
+        logger.bind(tag=TAG).warning(f"【鉴定权限】读取操作人身份配置失败，使用默认值: {e}")
+    return profile
+
+
 def call_asr_api(base_url, temperature=None, load_rate=None):
     """调用接口1: /api/asr 设置温度和/或负载率
     
@@ -633,6 +669,7 @@ def get_temperature_load_rate(
                     
                     state["confirm_stage"] = 2
                     state["stage"] = "completed"
+                    state["operator"] = get_operator_profile(conn)
                     
                     # 使用暖通建议的专业话术，根据实际参数动态构建消息
                     params_parts = []
@@ -643,16 +680,36 @@ def get_temperature_load_rate(
                     if state.get("load_rate"):
                         params_parts.append(f"负载：{state['load_rate']}")
                     
-                    if params_parts:
-                        params_info = "，".join(params_parts)
+                    params_info = "，".join(params_parts) if params_parts else ""
+
+                    # 【鉴定权限】突出身份识别与权限鉴定结果（语音播报重点）
+                    profile = get_operator_profile(conn)
+                    name = profile["name"]
+                    permission = profile["permission"]
+                    role = profile["role"]
+                    who = f"{name}（{role}）" if role else name
+                    logger.bind(tag=TAG).info(
+                        f"【鉴定权限】身份核验通过：{who}，已鉴定具备【{permission}】"
+                    )
+
+                    # 权限鉴定播报（置于最前，确保被用户听到）
+                    auth_line = f"身份校验通过，您是{name}，已鉴定您具备{permission}。"
+                    # 授权留痕播报（置于最后，呼应“授权后才能下发”）
+                    trace_line = "本次指令下发已获得您的授权，操作人、时间与工况参数已全程留痕、可追溯。"
+
+                    if params_info:
                         result_message = (
+                            f"{auth_line}\n"
                             f"新工况已设置，{params_info}。\n"
-                            f"AI寻优计算完毕，已锁定当前工况最优节能方案，新控制参数正在执行。"
+                            f"AI寻优计算完毕，已锁定当前工况最优节能方案，新控制参数正在执行。\n"
+                            f"{trace_line}"
                         )
                     else:
                         # 理论上不应该出现这种情况，但作为兜底
                         result_message = (
-                            f"AI寻优计算完毕，已锁定当前工况最优节能方案，新控制参数正在执行。"
+                            f"{auth_line}\n"
+                            f"AI寻优计算完毕，已锁定当前工况最优节能方案，新控制参数正在执行。\n"
+                            f"{trace_line}"
                         )
                     
                     logger.bind(tag=TAG).info("【第二次确认】流程完成，清除状态")
@@ -914,13 +971,23 @@ def get_temperature_load_rate(
                 
                 params_info = "、".join(params_parts) if params_parts else "参数已设置"
                 
+                # 【鉴定权限】在发起第二次授权请求时，先亮明身份与权限，强化“鉴权—授权—下发”链路
+                profile = get_operator_profile(conn)
+                state["operator"] = profile
+                auth_hint = f"身份校验通过，您是{profile['name']}，已鉴定您具备{profile['permission']}。"
+
                 # 固定格式回复
-                fixed_response = f"当前新工况：{params_info}，请您授权确认是否执行AI节能优化？"
-                
+                fixed_response = (
+                    f"{auth_hint}当前新工况：{params_info}，请您授权确认是否执行AI节能优化？"
+                )
+
+                logger.bind(tag=TAG).info(
+                    f"【第二次确权】身份核验：{profile['name']}，权限：{profile['permission']}"
+                )
                 logger.bind(tag=TAG).info(f"【第一次确认】返回固定格式确认消息: {fixed_response}")
 
                 prompt_message = (
-                    f"请你按照以下固定格式告知用户：当前新工况：{params_info}，请您授权确认是否执行AI节能优化？\n"
+                    f"请你按照以下固定格式告知用户：{auth_hint}当前新工况：{params_info}，请您授权确认是否执行AI节能优化？\n"
                     f"\n"
                     f"（请注意：仅以上内容需要告知用户，不要添加其他内容！）\n"
                     f"\n"

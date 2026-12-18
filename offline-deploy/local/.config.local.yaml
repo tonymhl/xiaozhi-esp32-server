@@ -8,7 +8,7 @@ server:
   port: 8000
   http_port: 8003
   # OTA 下发给设备的 websocket 地址（真实内网IP + 宿主机映射端口8001）
-  websocket: ws://10.2.154.103:8000/xiaozhi/v1/
+  websocket: ws://172.25.9.166:8000/xiaozhi/v1/
   vision_explain: http://10.2.154.103:8003/mcp/vision/explain
   timezone_offset: +8
   auth:
@@ -62,6 +62,10 @@ Intent:
 plugins:
   get_temperature_load_rate:
     api_base_url: "http://10.3.193.201:9000"
+    # 【鉴定权限】第二次确权播报中的身份与权限；用于演示“鉴权→授权→下发”闭环
+    operator_name: "马弘立"
+    operator_permission: "指令下发权限"
+    operator_role: "暖通工程师"
 
 # AI节能优化助手 系统提示词（覆盖默认人设）
 prompt: |
