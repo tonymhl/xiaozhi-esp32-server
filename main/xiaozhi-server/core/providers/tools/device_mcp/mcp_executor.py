@@ -38,7 +38,14 @@ class DeviceMCPExecutor(ToolExecutor):
             args_str = json.dumps(arguments) if arguments else "{}"
 
             # 调用设备端MCP工具
-            result = await call_mcp_tool(conn, conn.mcp_client, tool_name, args_str)
+            # 统一读取 tool_call_timeout（默认30s）；视觉类工具耗时较长，可由配置调大
+            try:
+                mcp_timeout = int(conn.config.get("tool_call_timeout", 30))
+            except (TypeError, ValueError):
+                mcp_timeout = 30
+            result = await call_mcp_tool(
+                conn, conn.mcp_client, tool_name, args_str, timeout=mcp_timeout
+            )
 
             resultJson = None
             if isinstance(result, str):

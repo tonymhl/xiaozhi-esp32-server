@@ -1500,12 +1500,14 @@ class ConnectionHandler:
 
                 # 工具调用超时时间，可配置，默认30秒
                 tool_call_timeout = int(self.config.get("tool_call_timeout", 30))
+                # 外层等待比内层（device_mcp.call_mcp_tool）多留 5s 缓冲，避免同时到点抢先报错
+                outer_timeout = tool_call_timeout + 5
                 # 等待协程结束（实际等待时长为最慢的那个）
                 tool_results = []
 
                 for future, tool_call_data, tool_input in futures_with_data:
                     try:
-                        result = future.result(timeout=tool_call_timeout)
+                        result = future.result(timeout=outer_timeout)
                         tool_results.append((result, tool_call_data))
                         # 使用公共方法上报工具调用结果
                         enqueue_tool_report(self, tool_call_data['name'], tool_input, str(result.result) if result.result else None, report_tool_call=False)

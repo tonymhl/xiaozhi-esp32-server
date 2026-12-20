@@ -168,6 +168,8 @@ async def process_intent_result(
                 
                 # 工具调用超时时间
                 tool_call_timeout = int(conn.config.get("tool_call_timeout", 30))
+                # 外层等待比内层多留 5s 缓冲，避免同时到点抢先报错
+                outer_timeout = tool_call_timeout + 5
                 # 使用统一工具处理器处理所有工具调用
                 try:
                     result = asyncio.run_coroutine_threadsafe(
@@ -175,7 +177,7 @@ async def process_intent_result(
                             conn, function_call_data, speaker=speaker
                         ),
                         conn.loop,
-                    ).result(timeout=tool_call_timeout)
+                    ).result(timeout=outer_timeout)
                 except Exception as e:
                     conn.logger.bind(tag=TAG).error(f"工具调用失败: {e}")
                     result = ActionResponse(
