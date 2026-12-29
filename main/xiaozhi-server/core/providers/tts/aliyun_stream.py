@@ -1,19 +1,15 @@
 import os
 import uuid
 import json
-import hmac
-import hashlib
-import base64
 import time
 import queue
 import asyncio
 import traceback
 import websockets
 
-from asyncio import Task
-from urllib import parse
 from datetime import datetime
 from config.logger import setup_logging
+from core.utils.aliyun_token import AccessToken
 from core.utils.tts import MarkdownCleaner
 from core.providers.tts.base import TTSProviderBase
 from core.providers.tts.dto.dto import SentenceType, ContentType, InterfaceType
@@ -21,68 +17,6 @@ from core.providers.tts.dto.dto import SentenceType, ContentType, InterfaceType
 
 TAG = __name__
 logger = setup_logging()
-
-
-class AccessToken:
-    @staticmethod
-    def _encode_text(text):
-        encoded_text = parse.quote_plus(text)
-        return encoded_text.replace("+", "%20").replace("*", "%2A").replace("%7E", "~")
-
-    @staticmethod
-    def _encode_dict(dic):
-        keys = dic.keys()
-        dic_sorted = [(key, dic[key]) for key in sorted(keys)]
-        encoded_text = parse.urlencode(dic_sorted)
-        return encoded_text.replace("+", "%20").replace("*", "%2A").replace("%7E", "~")
-
-    @staticmethod
-    def create_token(access_key_id, access_key_secret, timeout):
-        parameters = {
-            "AccessKeyId": access_key_id,
-            "Action": "CreateToken",
-            "Format": "JSON",
-            "RegionId": "cn-shanghai",  # 使用上海地域进行Token获取
-            "SignatureMethod": "HMAC-SHA1",
-            "SignatureNonce": str(uuid.uuid1()),
-            "SignatureVersion": "1.0",
-            "Timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "Version": "2019-02-28",
-        }
-
-        query_string = AccessToken._encode_dict(parameters)
-        string_to_sign = (
-            "GET"
-            + "&"
-            + AccessToken._encode_text("/")
-            + "&"
-            + AccessToken._encode_text(query_string)
-        )
-
-        secreted_string = hmac.new(
-            bytes(access_key_secret + "&", encoding="utf-8"),
-            bytes(string_to_sign, encoding="utf-8"),
-            hashlib.sha1,
-        ).digest()
-        signature = base64.b64encode(secreted_string)
-        signature = AccessToken._encode_text(signature)
-
-        full_url = "http://nls-meta.cn-shanghai.aliyuncs.com/?Signature=%s&%s" % (
-            signature,
-            query_string,
-        )
-
-        import requests
-
-        response = requests.get(full_url, timeout=timeout)
-        if response.ok:
-            root_obj = response.json()
-            key = "Token"
-            if key in root_obj:
-                token = root_obj[key]["Id"]
-                expire_time = root_obj[key]["ExpireTime"]
-                return token, expire_time
-        return None, None
 
 
 class TTSProvider(TTSProviderBase):
@@ -104,12 +38,17 @@ class TTSProvider(TTSProviderBase):
         self.appkey = config.get("appkey")
         self.format = config.get("format", "pcm")
         self.report_on_last = True
+        # 字幕句首播放位置（ms）
+        self._subtitle_positions = []
 
         # 音色配置 - CosyVoice大模型音色
         if config.get("private_voice"):
             self.voice = config.get("private_voice")
         else:
             self.voice = config.get("voice", "longxiaochun")  # CosyVoice默认音色
+
+        # 字幕模式：首个SentenceEnd无字幕时翻False，整轮退回整段文本
+        self._subtitle_mode = True
 
         # 音频参数配置
         volume = config.get("volume", "50")
@@ -227,7 +166,7 @@ class TTSProvider(TTSProviderBase):
                         logger.bind(tag=TAG).info("收到打断信息，终止TTS文本处理线程")
                         if self.activate_session:
                             asyncio.run_coroutine_threadsafe(
-                                self.finish_session(self.task_id),
+                                self.finish_session(),
                                 loop=self.conn.loop,
                             )
                         continue
@@ -239,13 +178,14 @@ class TTSProvider(TTSProviderBase):
                 if message.sentence_id != self.conn.sentence_id:
                     continue
 
+                # 记录来源轮次，回调按此打标签
+                self.current_sentence_id = message.sentence_id
+
                 logger.bind(tag=TAG).debug(
                     f"收到TTS任务｜{message.sentence_type.name} ｜ {message.content_type.name} | 会话ID: {message.sentence_id}"
                 )
 
                 if message.sentence_type == SentenceType.FIRST:
-                    # 重置流式处理状态
-                    self.reset_stream_state()
                     # 初始化参数
                     try:
                         # 只建连，会话等文本到达再开启
@@ -256,6 +196,8 @@ class TTSProvider(TTSProviderBase):
                                 loop=self.conn.loop,
                             )
                             future.result(timeout=self.tts_timeout)
+                        # 旧监听任务已停，再复位共享编码器
+                        self.reset_stream_state()
                         future = asyncio.run_coroutine_threadsafe(
                             self._ensure_connection(),
                             loop=self.conn.loop,
@@ -274,7 +216,7 @@ class TTSProvider(TTSProviderBase):
                                 f"开始发送TTS文本: {message.content_detail}"
                             )
                             future = asyncio.run_coroutine_threadsafe(
-                                self.text_to_speak(message.content_detail, None),
+                                self.text_to_speak(message.content_detail, None, message.sentence_id),
                                 loop=self.conn.loop,
                             )
                             future.result(timeout=self.tts_timeout)
@@ -295,16 +237,16 @@ class TTSProvider(TTSProviderBase):
                         # 句尾替换词滑窗残留补发
                         if self._pending_prefix:
                             future = asyncio.run_coroutine_threadsafe(
-                                self.text_to_speak(self._pending_prefix, None),
+                                self.text_to_speak(self._pending_prefix, None, message.sentence_id),
                                 loop=self.conn.loop,
                             )
                             future.result(timeout=self.tts_timeout)
                         if not self.activate_session:
                             # 本轮无文本，未开启会话，直接收尾
-                            self._process_before_stop_play_files()
+                            self._process_before_stop_play_files(message.sentence_id)
                             continue
                         future = asyncio.run_coroutine_threadsafe(
-                            self.finish_session(self.task_id),
+                            self.finish_session(),
                             loop=self.conn.loop,
                         )
                         future.result(timeout=self.tts_timeout)
@@ -319,7 +261,8 @@ class TTSProvider(TTSProviderBase):
                     f"处理TTS文本失败: {str(e)}, 类型: {type(e).__name__}, 堆栈: {traceback.format_exc()}"
                 )
 
-    async def text_to_speak(self, text, _):
+    async def text_to_speak(self, text, _, sentence_id=None):
+        """发送文本到TTS服务进行合成。sentence_id: 本段文本所属轮次。"""
         try:
             filtered_text = MarkdownCleaner.clean_markdown(text)
 
@@ -330,9 +273,14 @@ class TTSProvider(TTSProviderBase):
                 if not confirmed_texts:
                     return
 
-                # 有文本时才开启会话
+                # 有文本时才开启会话；会话归属本次文本的轮次
                 if not self.activate_session:
+                    self.session_turn = sentence_id or getattr(self, "session_turn", None) or self.conn.sentence_id
                     await self.start_session(self.task_id)
+
+                # 提交与执行之间可能已打断/换轮
+                if sentence_id is not None and not self.is_turn_active(sentence_id):
+                    return
 
                 # 发送每个确定的文本片段
                 for txt in confirmed_texts:
@@ -406,8 +354,8 @@ class TTSProvider(TTSProviderBase):
             await self.close()
             raise
 
-    async def finish_session(self, task_id):
-        logger.bind(tag=TAG).debug(f"关闭会话～～{task_id}")
+    async def finish_session(self):
+        logger.bind(tag=TAG).debug(f"关闭会话～～{self.task_id}")
         try:
             if self.ws:
                 stop_request = {
@@ -443,6 +391,17 @@ class TTSProvider(TTSProviderBase):
             self.ws = None
             self.last_active_time = None
 
+    def pop_subtitle_show_position(self):
+        """当前字幕的显示位置（毫秒）；无时间轴返回None表示立即显示"""
+        if self._subtitle_positions:
+            return self._subtitle_positions.pop(0)
+        return None
+
+    def reset_stream_state(self):
+        super().reset_stream_state()
+        self._subtitle_positions.clear()
+        self._subtitle_mode = True
+
     async def _start_monitor_tts_response(self):
         """监听TTS响应 - 长期运行"""
         self.ensure_encoder()
@@ -451,6 +410,10 @@ class TTSProvider(TTSProviderBase):
                 try:
                     msg = await self.ws.recv()
                     self.last_active_time = time.time()
+
+                    # 轮次用 start_session 绑定的会话快照（task_id 是连接级）
+                    turn_id = getattr(self, "session_turn", None)
+                    handler = self.opus_handler_for_sentence(turn_id)
 
                     if isinstance(msg, str):  # 文本控制消息
                         try:
@@ -466,30 +429,48 @@ class TTSProvider(TTSProviderBase):
                             if event_name == "SynthesisStarted":
                                 logger.bind(tag=TAG).debug("TTS合成已启动")
                                 self.tts_audio_queue.put(
-                                    (SentenceType.FIRST, [], None)
+                                    (SentenceType.FIRST, [], None, turn_id)
                                 )
                             elif event_name == "SentenceEnd":
-                                # 发送缓存的数据
-                                tts_text = self.get_tts_text(self.conn.sentence_id)
-                                if tts_text:
+                                # 字级时间戳按句下发（ms，任务相对）
+                                subs = data.get("payload", {}).get("subtitles") or []
+                                chars = [s for s in subs if s.get("text")]
+                                if chars and self._subtitle_mode:
+                                    self._subtitle_positions.append(
+                                        chars[0].get("begin_time") or 0
+                                    )
+                                    subtitle_text = self._restore_original_text(
+                                        "".join(s["text"] for s in chars)
+                                    )
                                     logger.bind(tag=TAG).info(
-                                        f"句子语音生成成功： {tts_text}"
+                                        f"句子语音生成成功： {subtitle_text}"
                                     )
                                     self.tts_audio_queue.put(
-                                        (SentenceType.FIRST, [], tts_text)
+                                        (SentenceType.FIRST, [], subtitle_text, turn_id)
                                     )
-                                    self.clear_tts_text(self.conn.sentence_id)
+                                elif not chars and self._subtitle_mode:
+                                    # 音色不支持时间戳，退回整段文本
+                                    self._subtitle_mode = False
+                                    tts_text = self.get_tts_text(turn_id)
+                                    if tts_text:
+                                        logger.bind(tag=TAG).info(
+                                            f"句子语音生成成功： {tts_text}"
+                                        )
+                                        self.tts_audio_queue.put(
+                                            (SentenceType.FIRST, [], tts_text, turn_id)
+                                        )
+                                        self.clear_tts_text(turn_id)
                             elif event_name == "SynthesisCompleted":
-                                logger.bind(tag=TAG).debug(f"会话结束～～")
+                                logger.bind(tag=TAG).debug("会话结束～～")
                                 self.activate_session = False
                                 # 合成完成，flush编码器残帧，避免句尾丢帧
-                                self.opus_encoder.encode_pcm_to_opus_stream(b"", True, self.handle_opus)
-                                self._process_before_stop_play_files()
+                                self.opus_encoder.encode_pcm_to_opus_stream(b"", True, handler)
+                                self._process_before_stop_play_files(turn_id)
                         except json.JSONDecodeError:
                             logger.bind(tag=TAG).warning("收到无效的JSON消息")
                     # 二进制消息（音频数据）
                     elif isinstance(msg, (bytes, bytearray)):
-                        self.opus_encoder.encode_pcm_to_opus_stream(msg, False, self.handle_opus)
+                        self.opus_encoder.encode_pcm_to_opus_stream(msg, False, handler)
                 except websockets.ConnectionClosed:
                     logger.bind(tag=TAG).warning("WebSocket连接已关闭")
                     break
